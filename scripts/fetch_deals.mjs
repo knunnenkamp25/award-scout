@@ -34,8 +34,8 @@ const KEYWORDS = {
     "paris", "amsterdam", "milan", "rome", "madrid", "barcelona", "lisbon",
     "dublin", "london", "munich", "frankfurt", "vienna", "zurich", "prague",
     "budapest", "copenhagen", "stockholm", "athens", "reykjavik", "istanbul",
-    ...cfg.origins.map((o) => o.toLowerCase()),
     "richmond", "new york", "washington", "boston", "atlanta", "philadelphia",
+    "charlottesville", "norfolk", "raleigh", "durham", "charlotte", "baltimore", "dulles",
   ],
 };
 
@@ -67,7 +67,10 @@ function tagsFor(text) {
   const hit = (kind) => KEYWORDS[kind].filter((w) => t.includes(w));
   const programs = hit("program");
   const strongDeals = hit("strongDeal");
-  const places = hit("place");
+  // Airport codes match as whole uppercase words only — a substring test
+  // would tag "Atlantic" as ATL or "choose" as CHO.
+  const codes = cfg.origins.filter((c) => new RegExp(`\\b${c}\\b`).test(text)).map((c) => c.toLowerCase());
+  const places = [...hit("place"), ...codes];
   const dealWord = hit("genericDeal").length > 0;
   // Two tiers: "deal" = an explicit award-sale phrase, or a program we hold
   // paired with a discount word (actionable now). "news" = a program we hold

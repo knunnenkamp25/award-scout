@@ -1,6 +1,6 @@
 {
-  "home": "RIC",
-  "origins": ["RIC", "DCA", "IAD", "BWI", "PHL", "JFK", "EWR", "BOS", "ATL"],
+  "homes": ["DCA", "IAD", "BWI", "RIC", "CHO", "ORF", "RDU", "CLT"],
+  "origins": ["DCA", "IAD", "BWI", "RIC", "CHO", "ORF", "RDU", "CLT", "PHL", "JFK", "EWR", "BOS", "ATL"],
   "cash_origins": ["RIC"],
   "windows": [
     { "id": "fall2026", "label": "Fall shoulder (Sep–Oct '26)", "start": "2026-09-15", "end": "2026-10-18", "nights": { "min": 6, "max": 9 } },

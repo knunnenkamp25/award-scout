@@ -38,11 +38,106 @@ function programInfo(id) {
 
 const DATA = { config: null, cash: null, awards: null };
 
-// Ground alternatives from home for positioning (shown when no award hop fits).
-const TRAIN_FROM_HOME = {
-  DCA: "Amtrak ~2.5h", BWI: "Amtrak ~3h", IAD: "Amtrak+metro ~3.5h",
-  PHL: "Amtrak ~4h", EWR: "Amtrak ~5.5h", JFK: "Amtrak to NYC ~6h",
+// Friendly names for the home airports in the origin picker.
+const AIRPORT_LABELS = {
+  DCA: "DC · Reagan", IAD: "DC · Dulles", BWI: "Baltimore/DC", RIC: "Richmond",
+  CHO: "Charlottesville", ORF: "Norfolk", RDU: "Raleigh-Durham", CLT: "Charlotte",
+  PHL: "Philadelphia", JFK: "New York JFK", EWR: "Newark", BOS: "Boston", ATL: "Atlanta",
 };
+
+// Home airports: the list in config.homes (older configs had one `home`).
+function homeAirports() {
+  const c = DATA.config;
+  return c?.homes || (c?.home ? [c.home] : []);
+}
+// Gateway hubs: fetched origins that aren't home airports (positioning only).
+function gatewayAirports() {
+  const homes = homeAirports();
+  return (DATA.config?.origins || []).filter((o) => !homes.includes(o));
+}
+// Origins selected in the view being rendered; read by the positioning line.
+let CUR_ORIGINS = [];
+
+/* ---------- origin picker (multi-select dropdown of airports) ---------- */
+// Builds a button + checkbox popover inside `root` and gives root
+// getValue()/setValue(). Fires "change" on root, like a <select> would.
+function originPicker(root, initial) {
+  const homes = homeAirports();
+  const gateways = gatewayAirports();
+  const all = [...homes, ...gateways];
+  root.classList.add("picker");
+  root.innerHTML = `
+    <button type="button" class="picker-btn" aria-haspopup="true" aria-expanded="false"></button>
+    <div class="picker-pop" hidden>
+      <div class="picker-quick">
+        <button type="button" class="chip" data-q="homes">All home airports</button>
+        ${gateways.length ? '<button type="button" class="chip" data-q="all">Everything</button>' : ""}
+      </div>
+      <div class="picker-title">Home airports</div>
+      <div class="picker-list">${homes.map(box).join("")}</div>
+      ${gateways.length ? `<div class="picker-title">Gateways <span class="hint">(position to these)</span></div>
+      <div class="picker-list">${gateways.map(box).join("")}</div>` : ""}
+    </div>`;
+  function box(code) {
+    return `<label class="picker-item"><input type="checkbox" value="${code}"> <strong>${code}</strong> <span>${AIRPORT_LABELS[code] || ""}</span></label>`;
+  }
+  const btn = root.querySelector(".picker-btn");
+  const pop = root.querySelector(".picker-pop");
+  const boxes = [...root.querySelectorAll("input[type=checkbox]")];
+  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  const label = () => {
+    const v = root.getValue();
+    if (same(v, homes)) return `All homes (${homes.length})`;
+    if (same(v, all) && gateways.length) return `All (${all.length})`;
+    return v.length <= 3 ? v.join(", ") : `${v.length} airports`;
+  };
+  root.getValue = () => boxes.filter((b) => b.checked).map((b) => b.value);
+  root.setValue = (codes) => {
+    const want = (codes || []).filter((c) => all.includes(c));
+    const use = want.length ? want : homes;
+    boxes.forEach((b) => (b.checked = use.includes(b.value)));
+    btn.textContent = label() + " ▾";
+  };
+  const fire = () => {
+    btn.textContent = label() + " ▾";
+    root.dispatchEvent(new Event("change"));
+  };
+  boxes.forEach((b) =>
+    b.addEventListener("change", (ev) => {
+      ev.stopPropagation(); // root fires its own change with the full value
+      if (!root.getValue().length) b.checked = true; // never allow an empty pick
+      fire();
+    })
+  );
+  root.querySelectorAll("[data-q]").forEach((q) =>
+    q.addEventListener("click", () => {
+      root.setValue(q.dataset.q === "all" ? all : homes);
+      fire();
+    })
+  );
+  btn.addEventListener("click", () => {
+    pop.hidden = !pop.hidden;
+    btn.setAttribute("aria-expanded", String(!pop.hidden));
+  });
+  document.addEventListener("click", (ev) => {
+    if (!root.contains(ev.target)) { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+  });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") pop.hidden = true; });
+  root.setValue(initial);
+}
+// URL-hash form of an origin pick: "homes", "all", or a comma list.
+function originsToParam(v) {
+  const homes = homeAirports(), all = DATA.config?.origins || [];
+  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  if (same(v, homes)) return "homes";
+  if (same(v, all)) return "all";
+  return v.join(",");
+}
+function paramToOrigins(p) {
+  if (!p || p === "homes") return homeAirports();
+  if (p === "all" || p === "any") return DATA.config?.origins || []; // "any" = old links
+  return p.split(",");
+}
 
 async function loadJson(path) {
   try {
@@ -75,13 +170,19 @@ function effLegMiles(e) {
   return BONUS && e.program === BONUS.program ? e.miles / (1 + BONUS.pct / 100) : e.miles;
 }
 
-// `origins` is a list: pass all home airports for "Any airport" mode.
+// `origins` is a list of the selected airports. Cash is only fetched from a
+// few origins (SerpAPI budget), so when none of the selected airports has a
+// benchmark, fall back to whichever origin does — it's a yardstick for the
+// cents-per-mile math, and the card says which airport it's from.
 function bestCash(origins, dest) {
+  return bestCashFrom(origins, dest) || bestCashFrom(null, dest);
+}
+function bestCashFrom(origins, dest) {
   if (!DATA.cash || !WIN) return null;
   const { min, max } = WIN.nights;
   let best = null;
   for (const e of DATA.cash.entries) {
-    if (!origins.includes(e.origin) || e.dest !== dest || !e.price) continue;
+    if ((origins && !origins.includes(e.origin)) || e.dest !== dest || !e.price) continue;
     if (e.dep < WIN.start || e.dep > (WIN.depEnd || WIN.end)) continue;
     const n = nightsBetween(e.dep, e.ret);
     if (n < min || n > max) continue;
@@ -150,15 +251,14 @@ function bestAward(origins, dest, cabin, opts) {
   return best;
 }
 
-// Cheapest economy award hop between home and a hub, on the leg date or with
-// a one-day overnight buffer on the correct side.
-function positioningHop(hub, legDate, dir) {
-  const home = DATA.config?.home;
-  if (!DATA.awards || !home || hub === home) return null;
+// Cheapest economy award hop between any of `homes` and a hub, on the leg
+// date or with a one-day overnight buffer on the correct side.
+function positioningHop(hub, legDate, dir, homes) {
+  if (!DATA.awards || !homes.length || homes.includes(hub)) return null;
   let best = null;
   for (const e of DATA.awards.entries) {
     if (e.cabin !== "economy") continue;
-    if (dir === "out" ? e.origin !== home || e.dest !== hub : e.origin !== hub || e.dest !== home) continue;
+    if (dir === "out" ? !homes.includes(e.origin) || e.dest !== hub : e.origin !== hub || !homes.includes(e.dest)) continue;
     const offset = nightsBetween(legDate, e.date); // e.date - legDate in days
     if (dir === "out" ? offset < -1 || offset > 0 : offset < 0 || offset > 1) continue;
     if (!best || e.miles < best.miles) best = e;
@@ -167,8 +267,12 @@ function positioningHop(hub, legDate, dir) {
 }
 
 function positioningLine(a) {
-  const home = DATA.config?.home;
-  if (!home) return "";
+  // Position from the home airports in the current pick (or all of them
+  // when the pick is gateways only).
+  const allHomes = homeAirports();
+  const picked = CUR_ORIGINS.filter((o) => allHomes.includes(o));
+  const homes = picked.length ? picked : allHomes;
+  if (!homes.length) return "";
   const parts = [];
   let extraMiles = 0;
   let allAward = true;
@@ -176,18 +280,18 @@ function positioningLine(a) {
     ["out", a.out.origin, a.out.date, "out"],
     ["back", a.ret.dest, a.ret.date, "ret"],
   ]) {
-    if (hub === home) continue;
-    const hop = positioningHop(hub, date, dir);
+    if (homes.includes(hub)) continue;
+    const hop = positioningHop(hub, date, dir, homes);
     if (hop) {
       extraMiles += hop.miles;
-      parts.push(`${leg}: +${fmtMiles(hop.miles)} ${dir === "out" ? home + "→" + hub : hub + "→" + home} ${shortDate(hop.date)}`);
+      parts.push(`${leg}: +${fmtMiles(hop.miles)} ${hop.origin}→${hop.dest} ${shortDate(hop.date)}`);
     } else {
       allAward = false;
-      parts.push(`${leg}: ${TRAIN_FROM_HOME[hub] || "short cash flight"} to ${dir === "out" ? hub : home}`);
+      parts.push(`${leg}: cash flight or train ${dir === "out" ? "to " + hub : "home from " + hub}`);
     }
   }
-  if (!parts.length) return ""; // already starts and ends at home
-  const total = allAward && extraMiles ? ` · ≈ ${fmtMiles(a.miles + extraMiles)} total from ${home}` : "";
+  if (!parts.length) return ""; // already starts and ends at a home airport
+  const total = allAward && extraMiles ? ` · ≈ ${fmtMiles(a.miles + extraMiles)} total from home` : "";
   return `<div class="price-sub pos-line">🏠 ${parts.join(" · ")}${total}</div>`;
 }
 
@@ -355,7 +459,7 @@ function syncHash() {
     f: $("#best-flex").value,
     n1: $("#best-min-n").value,
     n2: $("#best-max-n").value,
-    o: $("#best-origin").value,
+    o: originsToParam($("#best-origin").getValue?.() || []),
     r: $("#best-region").value,
     c: $("#best-cabin").value,
     s: $("#best-sort").value,
@@ -374,7 +478,7 @@ function applyHash() {
   set("#best-flex", p.get("f"));
   set("#best-min-n", p.get("n1"));
   set("#best-max-n", p.get("n2"));
-  set("#best-origin", p.get("o"));
+  if (p.get("o")) $("#best-origin").setValue(paramToOrigins(p.get("o")));
   set("#best-region", p.get("r"));
   set("#best-cabin", p.get("c"));
   set("#best-sort", p.get("s"));
@@ -500,7 +604,7 @@ function pollForFreshData(btn, startedAt, event, restoreLabel) {
 /* ---------- rendering ---------- */
 function bestControls() {
   return {
-    origin: $("#best-origin").value,
+    origins: $("#best-origin").getValue?.() || [],
     region: $("#best-region").value,
     cabin: $("#best-cabin").value,
     sort: $("#best-sort").value,
@@ -526,9 +630,8 @@ function renderBanner() {
     const hrs = Math.round((Date.now() - when) / 3600000);
     el.innerHTML = `<div class="banner ok">Prices refreshed ${hrs <= 1 ? "within the last hour" : hrs + " hours ago"}</div>`;
   }
-  const home = DATA.config?.home;
-  if (home) {
-    el.innerHTML += `<div class="banner tip">🏠 Booking from ${home}: before paying for a positioning hop, search the winning program <em>from ${home}</em> — award tickets usually include the domestic connector on one protected ticket for little or no extra miles. The "🏠" line on each card is the fallback plan.</div>`;
+  if (homeAirports().length) {
+    el.innerHTML += `<div class="banner tip">🏠 When the best award leaves from a gateway hub, search the winning program <em>from your own airport</em> first — award tickets usually include the domestic connector on one protected ticket for little or no extra miles. The "🏠" line on each card is the fallback plan.</div>`;
   }
 }
 
@@ -628,7 +731,10 @@ function renderBest() {
   localStorage.setItem("awardscout.bonus", JSON.stringify(BONUS));
 
   const currency = DATA.cash?.currency === "EUR" ? "€" : "$";
-  const origins = opts.origin === "any" ? DATA.config.origins : [opts.origin];
+  const origins = opts.origins;
+  CUR_ORIGINS = origins;
+  const homes = homeAirports();
+  const onlyHomes = origins.every((o) => homes.includes(o));
   const rows = DATA.config.destinations
     .map((code) => {
       const meta = destByCode(code) || { code, city: code, country: "", region: "Custom", note: "" };
@@ -637,10 +743,10 @@ function renderBest() {
       let award = bestAward(origins, code, opts.cabin, opts);
       let delta = bestAward(origins, code, opts.cabin, { ...opts, program: "delta", allPrograms: true });
       // seats.aero's cache is gateway-centric: home-airport itineraries are
-      // sparse. When home is selected and has no direct award, fall back to
-      // the hub network — the 🏠 positioning line supplies the from-home math.
+      // sparse. When only home airports are picked and none has an award,
+      // fall back to the full network — the 🏠 line supplies the from-home math.
       let viaHub = false;
-      if (!award && origins.length === 1 && origins[0] === DATA.config.home) {
+      if (!award && onlyHomes && gatewayAirports().length) {
         award = bestAward(DATA.config.origins, code, opts.cabin, opts);
         delta = delta || bestAward(DATA.config.origins, code, opts.cabin, { ...opts, program: "delta", allPrograms: true });
         viaHub = !!award;
@@ -864,8 +970,8 @@ function renderWeekend() {
   const startIso = $("#wk-start").value;
   if (!startIso) return;
   const count = Number($("#wk-count").value);
-  const originVal = $("#wk-origin").value;
-  const origins = originVal === "any" ? DATA.config.origins : [originVal];
+  const origins = $("#wk-origin").getValue();
+  CUR_ORIGINS = origins;
   const region = $("#wk-region").value;
   const opts = {
     cabin: "economy",
@@ -907,7 +1013,7 @@ function renderWeekend() {
 
   const summary = document.createElement("p");
   summary.className = "results-summary";
-  summary.textContent = `${rows.length} getaways across ${count} weekend${count > 1 ? "s" : ""} from ${originVal === "any" ? "any airport" : originVal} — ranked by fewest miles.`;
+  summary.textContent = `${rows.length} getaways across ${count} weekend${count > 1 ? "s" : ""} from ${$("#wk-origin").querySelector(".picker-btn").textContent.replace(" ▾", "")} — ranked by fewest miles.`;
   container.appendChild(summary);
 
   const saveWin = WIN;
@@ -931,16 +1037,7 @@ function renderWeekend() {
 function initWeekend() {
   const originSel = $("#wk-origin");
   if (!originSel || !DATA.config) return;
-  const any = document.createElement("option");
-  any.value = "any";
-  any.textContent = "Any airport";
-  originSel.appendChild(any);
-  DATA.config.origins.forEach((o) => {
-    const opt = document.createElement("option");
-    opt.value = opt.textContent = o;
-    originSel.appendChild(opt);
-  });
-  if (DATA.config.home) originSel.value = DATA.config.home; // weekends start from home
+  originPicker(originSel, homeAirports()); // weekends start from home
   // default to the next Friday
   const d = new Date();
   d.setUTCDate(d.getUTCDate() + ((5 - d.getUTCDay() + 7) % 7 || 7));
@@ -966,16 +1063,7 @@ async function initBest() {
           .filter((l) => l && l.windows)
       : [];
   } catch { DATA.history = []; }
-  const originSel = $("#best-origin");
-  const any = document.createElement("option");
-  any.value = "any";
-  any.textContent = "Any airport";
-  originSel.appendChild(any);
-  (DATA.config?.origins || ["JFK"]).forEach((o) => {
-    const opt = document.createElement("option");
-    opt.value = opt.textContent = o;
-    originSel.appendChild(opt);
-  });
+  if (DATA.config) originPicker($("#best-origin"), homeAirports());
   // "Jump to" presets: one per fetched window — sets the anchor to the
   // window's midpoint with enough flexibility to cover it.
   const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
@@ -983,7 +1071,7 @@ async function initBest() {
     const mid = addDays(new Date(w.start + "T00:00:00Z"), Math.floor(daysBetween(w.start, w.end) / 2));
     $("#best-anchor").value = fmt(mid);
     const half = Math.ceil(daysBetween(w.start, w.end) / 2);
-    $("#best-flex").value = String([3, 7, 14, 21].find((f) => f >= half) ?? 21);
+    $("#best-flex").value = String([3, 7, 14, 21, 28].find((f) => f >= half) ?? 28);
     $("#best-min-n").value = w.nights.min;
     $("#best-max-n").value = w.nights.max;
   };

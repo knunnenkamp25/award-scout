@@ -18,10 +18,13 @@ if (!KEY) {
 const cfg = JSON.parse(fs.readFileSync("data/config.json", "utf8"));
 const HEADERS = { "Partner-Authorization": KEY, Accept: "application/json" };
 const CABIN_BY_LETTER = { Y: "economy", W: "premium", J: "business", F: "first" };
-// 12 sweeps (3 windows × 4 directions) with real-world page counts can run
-// well past 120 calls; 250 still leaves half the 1,000/day quota for the
-// second scheduled run.
-const MAX_REQUESTS = 250;
+// Origins are swept in small groups (see ORIGIN_GROUP) so no single sweep
+// hits the 40-page cap. 300 calls per run × 2 scheduled runs still leaves
+// ~400 of the 1,000/day quota for manual runs and the weekly gems sweep.
+const MAX_REQUESTS = 300;
+// Smaller groups = more sweeps but each stays well under the page cap
+// (a 9-origin spring sweep was being truncated at 40 pages / 40k rows).
+const ORIGIN_GROUP = 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let requestCount = 0;
@@ -93,15 +96,30 @@ function toEntries(items) {
   return entries;
 }
 
+const homes = cfg.homes || (cfg.home ? [cfg.home] : []);
+const groups = [];
+for (let i = 0; i < cfg.origins.length; i += ORIGIN_GROUP) groups.push(cfg.origins.slice(i, i + ORIGIN_GROUP));
+const today = new Date().toISOString().slice(0, 10);
+
 const raw = [];
-for (const window of cfg.windows) {
-  raw.push(...(await search(cfg.origins, cfg.destinations, window, `${window.id} outbound`)));
-  raw.push(...(await search(cfg.destinations, cfg.origins, window, `${window.id} inbound`)));
-  if (cfg.home) {
-    // Domestic hops between home and the hub origins, for positioning math.
-    const hubs = cfg.origins.filter((o) => o !== cfg.home);
-    raw.push(...(await search([cfg.home], hubs, window, `${window.id} positioning-out`)));
-    raw.push(...(await search(hubs, [cfg.home], window, `${window.id} positioning-back`)));
+for (const w of cfg.windows) {
+  // Past windows cost calls and return nothing; clip a live one to today.
+  if (w.end < today) {
+    console.log(`${w.id}: window ended ${w.end} — skipped.`);
+    continue;
+  }
+  const window = { ...w, start: w.start < today ? today : w.start };
+  for (const g of groups) {
+    const tag = g.join("+");
+    raw.push(...(await search(g, cfg.destinations, window, `${window.id} outbound ${tag}`)));
+    raw.push(...(await search(cfg.destinations, g, window, `${window.id} inbound ${tag}`)));
+  }
+  // Domestic hops between the home airports and the gateway hubs, for the
+  // positioning math when the best award departs from a gateway.
+  const hubs = cfg.origins.filter((o) => !homes.includes(o));
+  if (homes.length && hubs.length) {
+    raw.push(...(await search(homes, hubs, window, `${window.id} positioning-out`)));
+    raw.push(...(await search(hubs, homes, window, `${window.id} positioning-back`)));
   }
 }
 const entries = toEntries(raw);

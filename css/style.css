@@ -616,3 +616,40 @@ footer a:hover { color: var(--accent); }
   main { padding: .8rem .7rem 2rem; }
   .card { padding: .9rem .85rem; }
 }
+
+/* ---------- origin picker (multi-select airports) ---------- */
+.picker { position: relative; }
+.picker-btn {
+  font: inherit;
+  text-align: left;
+  padding: .5rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-btn:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.picker-btn:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.picker-pop {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + .3rem);
+  left: 0;
+  width: max-content;
+  max-width: min(22rem, 90vw);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-lift);
+  padding: .6rem .75rem;
+}
+.picker-quick { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.picker-title { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: .4rem 0 .2rem; }
+.picker-list { display: grid; grid-template-columns: 1fr 1fr; gap: .15rem .9rem; }
+.picker-item { display: flex; align-items: center; gap: .35rem; font-size: .86rem; cursor: pointer; padding: .15rem 0; }
+.picker-item span { color: var(--muted); font-size: .78rem; white-space: nowrap; }

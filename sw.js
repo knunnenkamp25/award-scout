@@ -1,7 +1,7 @@
 // Network-first service worker: always try the live site, fall back to the
 // last cached copy when offline (so the app opens on a plane with the most
 // recent prices it saw). Bump CACHE to invalidate everything.
-const CACHE = "award-scout-v3";
+const CACHE = "award-scout-v4";
 
 self.addEventListener("install", () => self.skipWaiting());
 
