@@ -559,6 +559,7 @@ async function refreshNow(btn) {
   btn.disabled = true;
   const label = btn.textContent;
   btn.textContent = "Starting…";
+  const startTag = await dataVersion();
   try {
     const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/workflows/refresh-data.yml/dispatches`, {
       method: "POST",
@@ -566,9 +567,9 @@ async function refreshNow(btn) {
       body: JSON.stringify({ ref: "main" }),
     });
     if (res.status !== 204) throw new Error("HTTP " + res.status + (res.status === 403 ? " — token needs Actions read/write" : ""));
-    toast("Refresh started — fresh prices in ~3–5 minutes.");
-    btn.textContent = "Refreshing… (~3–5 min)";
-    pollForFreshData(btn, Date.now(), "workflow_dispatch", label);
+    toast("Refresh started — fresh prices in ~5–6 minutes.");
+    btn.textContent = "Refreshing… (~5–6 min)";
+    pollForFreshData(btn, Date.now(), "workflow_dispatch", label, startTag);
   } catch (err) {
     toast("Couldn't start the refresh: " + err.message);
     btn.disabled = false;
@@ -582,6 +583,7 @@ async function fetchDatesNow(btn) {
   const { owner, repo } = repoInfo();
   btn.disabled = true;
   btn.textContent = "Requesting…";
+  const startTag = await dataVersion();
   try {
     const api = `https://api.github.com/repos/${owner}/${repo}/contents/data/config.json`;
     const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" };
@@ -608,9 +610,9 @@ async function fetchDatesNow(btn) {
       }),
     });
     if (!put.ok) throw new Error("commit failed (HTTP " + put.status + ")");
-    toast("Window added — the fetch workflow is starting. ~3–5 minutes.");
-    btn.textContent = "Fetching… (~3–5 min)";
-    pollForFreshData(btn, Date.now(), "push", "📡 Fetch these dates now");
+    toast("Window added — the fetch workflow is starting. ~5–6 minutes.");
+    btn.textContent = "Fetching… (~5–6 min)";
+    pollForFreshData(btn, Date.now(), "push", "📡 Fetch these dates now", startTag);
   } catch (err) {
     toast("Couldn't start the fetch: " + err.message);
     btn.disabled = false;
@@ -618,12 +620,29 @@ async function fetchDatesNow(btn) {
   }
 }
 
-function pollForFreshData(btn, startedAt, event, restoreLabel) {
+// Identity of the published awards file (ETag, else Last-Modified), read
+// with a HEAD request so it costs nothing. Changes once Pages has deployed
+// a new data commit.
+async function dataVersion() {
+  try {
+    const res = await fetch("data/awards.json?v=" + Date.now(), { method: "HEAD", cache: "no-store" });
+    return res.headers.get("etag") || res.headers.get("last-modified") || null;
+  } catch {
+    return null;
+  }
+}
+
+// Two stages: wait for the workflow run to finish, then wait for GitHub
+// Pages to publish its data commit (~40s later) before reloading — reloading
+// as soon as the run finished showed the old prices.
+function pollForFreshData(btn, startedAt, event, restoreLabel, startTag) {
   const { owner, repo } = repoInfo();
+  const restore = () => { btn.disabled = false; btn.textContent = restoreLabel; };
   const timer = setInterval(async () => {
-    if (Date.now() - startedAt > 12 * 60000) {
+    if (Date.now() - startedAt > 15 * 60000) {
       clearInterval(timer);
       toast("Taking longer than expected — check the repo's Actions tab.");
+      restore();
       return;
     }
     try {
@@ -632,16 +651,31 @@ function pollForFreshData(btn, startedAt, event, restoreLabel) {
       if (r && new Date(r.created_at).getTime() > startedAt - 120000 && r.status === "completed") {
         clearInterval(timer);
         if (r.conclusion === "success") {
-          toast("Fresh prices are in — reloading.");
-          setTimeout(() => location.reload(), 1200);
+          btn.textContent = "Publishing…";
+          waitForPublish(startTag);
         } else {
           toast("The run failed — see the Actions tab for the log.");
-          btn.disabled = false;
-          btn.textContent = restoreLabel;
+          restore();
         }
       }
     } catch { /* transient network error — keep polling */ }
   }, 20000);
+}
+
+function waitForPublish(startTag) {
+  const deadline = Date.now() + 4 * 60000;
+  const timer = setInterval(async () => {
+    const tag = await dataVersion();
+    const changed = tag && startTag && tag !== startTag;
+    // No version header to compare, or the run found nothing new: give
+    // Pages its usual deploy time, then reload anyway.
+    const fallback = (!tag || !startTag) && Date.now() > deadline - 2 * 60000;
+    if (changed || fallback || Date.now() > deadline) {
+      clearInterval(timer);
+      toast(changed ? "Fresh prices are in — reloading." : "Run finished — reloading.");
+      setTimeout(() => location.reload(), 1200);
+    }
+  }, 10000);
 }
 
 /* ---------- rendering ---------- */

@@ -100,7 +100,7 @@ async function trackDestination(code, btn) {
     });
     if (!res.ok) throw new Error("commit failed (HTTP " + res.status + ")");
     btn.textContent = "✓ Tracking";
-    toast(`${code} added — the refresh is fetching it now (~3–5 min).`);
+    toast(`${code} added — the refresh is fetching it now (~5–6 min).`);
   } catch (err) {
     toast("Couldn't add: " + err.message);
     btn.disabled = false;
