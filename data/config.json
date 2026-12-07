@@ -1,6 +1,6 @@
 {
   "homes": ["DCA", "IAD", "BWI", "RIC", "CHO", "ORF", "RDU", "CLT"],
-  "origins": ["DCA", "IAD", "BWI", "RIC", "CHO", "ORF", "RDU", "CLT", "PHL", "JFK", "EWR", "BOS", "ATL"],
+  "origins": ["DCA", "IAD", "BWI", "RIC", "CHO", "ORF", "RDU", "CLT", "PHL", "JFK", "ATL"],
   "cash_origins": ["RIC", "DCA,IAD,BWI"],
   "windows": [
     { "id": "xmas2026", "label": "Christmas–New Year '26", "start": "2026-12-13", "end": "2027-01-05", "nights": { "min": 6, "max": 9 } },

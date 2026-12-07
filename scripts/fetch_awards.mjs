@@ -170,6 +170,8 @@ const key = (e) => [e.origin, e.dest, e.date, e.cabin, e.program].join("|");
 const merged = new Map();
 for (const e of prev) {
   if (e.date < today || !inAny(e.date, live) || inAny(e.date, complete)) continue;
+  // Drop rows for airports no longer in config (e.g. a removed gateway).
+  if (!cfg.origins.includes(e.origin) && !cfg.origins.includes(e.dest)) continue;
   merged.set(key(e), e);
 }
 for (const e of fresh) merged.set(key(e), e);
