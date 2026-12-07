@@ -2,13 +2,14 @@
 // keyed by travel window. One line per refresh run; over months this becomes
 // the dataset for "when should we fly / book from here" trend analysis.
 import fs from "node:fs";
+import { readAwards } from "./awards_codec.mjs";
 
 const cfg = JSON.parse(fs.readFileSync("data/config.json", "utf8"));
 
 function load(path) {
   try { return JSON.parse(fs.readFileSync(path, "utf8")); } catch { return null; }
 }
-const awards = load("data/awards.json");
+const awards = readAwards();
 const cash = load("data/cash.json");
 
 if (!awards || awards.sample) {

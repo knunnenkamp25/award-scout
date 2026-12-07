@@ -8,6 +8,7 @@
 // whole run is also capped by a request budget and any rate-limit response
 // ends the run gracefully with whatever was collected.
 import fs from "node:fs";
+import { writeAwards, readAwards } from "./awards_codec.mjs";
 
 const KEY = process.env.SEATS_AERO_API_KEY;
 if (!KEY) {
@@ -19,9 +20,13 @@ const cfg = JSON.parse(fs.readFileSync("data/config.json", "utf8"));
 const HEADERS = { "Partner-Authorization": KEY, Accept: "application/json" };
 const CABIN_BY_LETTER = { Y: "economy", W: "premium", J: "business", F: "first" };
 // Origins are swept in small groups (see ORIGIN_GROUP) so no single sweep
-// hits the 40-page cap. 300 calls per run × 2 scheduled runs still leaves
-// ~400 of the 1,000/day quota for manual runs and the weekly gems sweep.
-const MAX_REQUESTS = 300;
+// hits the 40-page cap. All windows × 13 origins can need more calls than
+// one run may spend, so each run works through windows in priority order
+// until the budget runs out, and windows it didn't finish keep their
+// previous data (see the merge at the bottom). The two scheduled runs
+// alternate near-first / far-first so every window refreshes daily.
+// 380 × 2 runs + the weekly 220-call gems sweep stays under 1,000/day.
+const MAX_REQUESTS = 380;
 // Smaller groups = more sweeps but each stays well under the page cap
 // (a 9-origin spring sweep was being truncated at 40 pages / 40k rows).
 const ORIGIN_GROUP = 3;
@@ -29,13 +34,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let requestCount = 0;
 let rateLimited = false;
+let truncated = false; // set when a sweep stops before seats.aero runs out
 
 async function search(origins, destinations, window, label) {
   const results = [];
   let skip = 0;
   let cursor = null;
   for (let page = 0; page < 40; page++) {
-    if (requestCount >= MAX_REQUESTS || rateLimited) break;
+    if (requestCount >= MAX_REQUESTS || rateLimited) { truncated = true; break; }
     const p = new URLSearchParams({
       origin_airport: origins.join(","),
       destination_airport: destinations.join(","),
@@ -62,6 +68,7 @@ async function search(origins, destinations, window, label) {
     if (cursor == null && json.cursor != null) cursor = json.cursor;
     console.log(`${label}: page ${page + 1}, +${batch.length} rows (total ${results.length}), hasMore=${!!json.hasMore}`);
     if (!json.hasMore || batch.length === 0) break;
+    if (page === 39) truncated = true;
     skip += batch.length;
     await sleep(600);
   }
@@ -97,18 +104,34 @@ function toEntries(items) {
 }
 
 const homes = cfg.homes || (cfg.home ? [cfg.home] : []);
+const hubs = cfg.origins.filter((o) => !homes.includes(o));
 const groups = [];
 for (let i = 0; i < cfg.origins.length; i += ORIGIN_GROUP) groups.push(cfg.origins.slice(i, i + ORIGIN_GROUP));
 const today = new Date().toISOString().slice(0, 10);
 
-const raw = [];
-for (const w of cfg.windows) {
-  // Past windows cost calls and return nothing; clip a live one to today.
-  if (w.end < today) {
-    console.log(`${w.id}: window ended ${w.end} — skipped.`);
+// Live windows only (past ones cost calls and return nothing), clipped to
+// today. Priority: on-demand "custom" windows first, then nearest-first on
+// the morning run and farthest-first on the evening run.
+const nearFirst = new Date().getUTCHours() < 12;
+const live = cfg.windows
+  .filter((w) => w.end >= today)
+  .map((w) => ({ ...w, start: w.start < today ? today : w.start }))
+  .sort((a, b) => {
+    const ca = a.id.startsWith("custom"), cb = b.id.startsWith("custom");
+    if (ca !== cb) return ca ? -1 : 1;
+    return nearFirst ? a.start.localeCompare(b.start) : b.start.localeCompare(a.start);
+  });
+console.log(`Windows this run (${nearFirst ? "near" : "far"}-first): ${live.map((w) => w.id).join(", ")}`);
+
+const fresh = []; // entries fetched this run
+const complete = []; // windows fetched in full this run
+for (const window of live) {
+  if (requestCount >= MAX_REQUESTS || rateLimited) {
+    console.log(`${window.id}: out of budget — keeping its previous data.`);
     continue;
   }
-  const window = { ...w, start: w.start < today ? today : w.start };
+  truncated = false;
+  const raw = [];
   for (const g of groups) {
     const tag = g.join("+");
     raw.push(...(await search(g, cfg.destinations, window, `${window.id} outbound ${tag}`)));
@@ -116,23 +139,37 @@ for (const w of cfg.windows) {
   }
   // Domestic hops between the home airports and the gateway hubs, for the
   // positioning math when the best award departs from a gateway.
-  const hubs = cfg.origins.filter((o) => !homes.includes(o));
   if (homes.length && hubs.length) {
     raw.push(...(await search(homes, hubs, window, `${window.id} positioning-out`)));
     raw.push(...(await search(hubs, homes, window, `${window.id} positioning-back`)));
   }
+  fresh.push(...toEntries(raw));
+  if (!truncated) complete.push(window);
+  console.log(`${window.id}: ${truncated ? "partial (merged with previous data)" : "complete"}.`);
 }
-const entries = toEntries(raw);
 
-if (entries.length === 0) {
+if (fresh.length === 0) {
   // Never overwrite good data with an empty fetch (e.g. a fully
   // rate-limited run) — fail loudly instead so the workflow shows red.
   console.error("No award entries fetched — leaving existing data/awards.json untouched.");
   process.exit(1);
 }
 
-fs.writeFileSync(
-  "data/awards.json",
-  JSON.stringify({ generated: new Date().toISOString(), sample: false, entries })
-);
-console.log(`Wrote data/awards.json with ${entries.length} entries from ${requestCount} API calls.`);
+// Merge with the previous file: a fully fetched window replaces its old
+// rows outright (so vanished award space disappears); anything else keeps
+// old rows, with fresh rows winning on the same route/date/cabin/program.
+// Rows dated outside every live window are dropped as stale.
+const prev = readAwards()?.entries || [];
+const inAny = (d, ws) => ws.some((w) => d >= w.start && d <= w.end);
+const key = (e) => [e.origin, e.dest, e.date, e.cabin, e.program].join("|");
+const merged = new Map();
+for (const e of prev) {
+  if (e.date < today || !inAny(e.date, live) || inAny(e.date, complete)) continue;
+  merged.set(key(e), e);
+}
+for (const e of fresh) merged.set(key(e), e);
+const entries = [...merged.values()];
+
+const kept = writeAwards(entries, { generated: new Date().toISOString(), sample: false });
+const mb = (fs.statSync("data/awards.json").size / 1e6).toFixed(1);
+console.log(`Wrote data/awards.json: ${kept} entries kept after pruning (${fresh.length} fetched this run), ${mb} MB, from ${requestCount} API calls.`);

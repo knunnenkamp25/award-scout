@@ -421,8 +421,63 @@ $("#clear-log").addEventListener("click", () => {
   }
 });
 
+/* ---------- home-airport quick picks (Manual Search) ---------- */
+// Chips that add/remove airports in the "Home airport(s)" box. With nothing
+// saved yet, the box starts with every home airport from data/config.json.
+const ORIGIN_GROUPS = [
+  { label: "All homes", codes: null },
+  { label: "DC area", codes: ["DCA", "IAD", "BWI"] },
+  { label: "Richmond", codes: ["RIC"] },
+  { label: "Charlottesville", codes: ["CHO"] },
+  { label: "Norfolk", codes: ["ORF"] },
+  { label: "Raleigh", codes: ["RDU"] },
+  { label: "Charlotte", codes: ["CLT"] },
+];
+async function initOriginQuick() {
+  let homes = ["DCA", "IAD", "BWI", "RIC", "CHO", "ORF", "RDU", "CLT"];
+  try {
+    const cfg = await (await fetch("data/config.json?t=" + Date.now())).json();
+    if (cfg.homes?.length) homes = cfg.homes;
+  } catch { /* offline: use the built-in list */ }
+  const box = $("#origins");
+  const current = () => box.value.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const set = (codes) => {
+    box.value = [...new Set(codes)].join(", ");
+    paint();
+    saveConfig();
+    if ($("#results").children.length) renderResults(); // refresh shown results only
+  };
+  if (!box.value.trim()) { box.value = homes.join(", "); saveConfig(); }
+  const wrap = $("#origin-quick");
+  const paint = () => {
+    const cur = current();
+    wrap.querySelectorAll("button").forEach((b) => {
+      const codes = JSON.parse(b.dataset.codes);
+      b.classList.toggle("selected", codes.every((c) => cur.includes(c)));
+    });
+  };
+  ORIGIN_GROUPS.forEach((g) => {
+    const codes = g.codes || homes;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.textContent = g.label;
+    b.dataset.codes = JSON.stringify(codes);
+    b.addEventListener("click", () => {
+      const cur = current();
+      const on = codes.every((c) => cur.includes(c));
+      if (!g.codes) set(on ? [] : homes); // "All homes" toggles everything
+      else set(on ? cur.filter((c) => !codes.includes(c)) : [...cur, ...codes]);
+    });
+    wrap.appendChild(b);
+  });
+  box.addEventListener("input", paint);
+  paint();
+}
+
 /* ---------- init ---------- */
 loadConfig();
+initOriginQuick();
 renderRegions();
 renderChips();
 renderLog();

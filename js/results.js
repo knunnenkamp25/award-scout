@@ -139,6 +139,46 @@ function paramToOrigins(p) {
   return p.split(",");
 }
 
+// data/awards.json is stored compactly (see scripts/awards_codec.mjs):
+// rows are arrays with lookup tables for repeated strings and dates as day
+// offsets. Expand back to { origin, dest, date, ... } objects here.
+const CABIN_CODES = ["economy", "premium", "business", "first"];
+function decodeAwards(json) {
+  if (!json || json.v !== 2) return json;
+  const DAY = 86400000;
+  const base = Date.parse(json.base + "T00:00:00Z") / DAY;
+  const dayCache = {};
+  const dayIso = (n) => dayCache[n] || (dayCache[n] = new Date((base + n) * DAY).toISOString().slice(0, 10));
+  const routes = json.routes.map((r) => r.split("-"));
+  const entries = json.rows.map((r) => ({
+    origin: routes[r[0]][0],
+    dest: routes[r[0]][1],
+    date: dayIso(r[1]),
+    program: json.programs[r[2]],
+    cabin: CABIN_CODES[r[3]],
+    miles: r[4],
+    taxes: r[5] < 0 ? null : r[5],
+    taxesCurrency: json.currencies[r[6]] || null,
+    direct: r[7] === 1,
+    seats: r[8],
+    airlines: json.airlines[r[9]],
+  }));
+  return { generated: json.generated, sample: json.sample, entries };
+}
+
+// Award rows indexed by the far-end airport, so per-destination lookups scan
+// a few thousand rows instead of the whole file.
+const AWARD_INDEX = new Map();
+function indexAwards() {
+  AWARD_INDEX.clear();
+  for (const e of DATA.awards?.entries || []) {
+    for (const k of [e.dest, e.origin]) {
+      if (!AWARD_INDEX.has(k)) AWARD_INDEX.set(k, []);
+      AWARD_INDEX.get(k).push(e);
+    }
+  }
+}
+
 async function loadJson(path) {
   try {
     const res = await fetch(path + "?t=" + Date.now());
@@ -174,6 +214,9 @@ function effLegMiles(e) {
 // few origins (SerpAPI budget), so when none of the selected airports has a
 // benchmark, fall back to whichever origin does — it's a yardstick for the
 // cents-per-mile math, and the card says which airport it's from.
+// A cash origin can be a group priced as one search ("DCA,IAD,BWI").
+const CASH_GROUP_NAMES = { "DCA,IAD,BWI": "DC area" };
+const cashFrom = (o) => CASH_GROUP_NAMES[o] || o.replaceAll(",", "/");
 function bestCash(origins, dest) {
   return bestCashFrom(origins, dest) || bestCashFrom(null, dest);
 }
@@ -182,7 +225,7 @@ function bestCashFrom(origins, dest) {
   const { min, max } = WIN.nights;
   let best = null;
   for (const e of DATA.cash.entries) {
-    if ((origins && !origins.includes(e.origin)) || e.dest !== dest || !e.price) continue;
+    if ((origins && !e.origin.split(",").some((o) => origins.includes(o))) || e.dest !== dest || !e.price) continue;
     if (e.dep < WIN.start || e.dep > (WIN.depEnd || WIN.end)) continue;
     const n = nightsBetween(e.dep, e.ret);
     if (n < min || n > max) continue;
@@ -200,7 +243,7 @@ function taxesUsd(e) {
 }
 
 function awardLegs(origins, dest, direction, cabin, opts) {
-  return DATA.awards.entries.filter((e) => {
+  return (AWARD_INDEX.get(dest) || []).filter((e) => {
     // Data-quality floor: a real transatlantic (or any) award is never
     // double-digit miles; Lufthansa rows come through in bogus units.
     if (e.miles < 1500) return false;
@@ -256,7 +299,7 @@ function bestAward(origins, dest, cabin, opts) {
 function positioningHop(hub, legDate, dir, homes) {
   if (!DATA.awards || !homes.length || homes.includes(hub)) return null;
   let best = null;
-  for (const e of DATA.awards.entries) {
+  for (const e of AWARD_INDEX.get(hub) || []) {
     if (e.cabin !== "economy") continue;
     if (dir === "out" ? !homes.includes(e.origin) || e.dest !== hub : e.origin !== hub || !homes.includes(e.dest)) continue;
     const offset = nightsBetween(legDate, e.date); // e.date - legDate in days
@@ -705,6 +748,23 @@ function watchSection(opts, origins) {
   return wrap;
 }
 
+// "Best by home airport" strip: cheapest round trip starting and ending at
+// each picked home airport. Home airports with no cached award are listed
+// once at the end — seats.aero caches gateways far better than small
+// airports, so "none cached" usually means "search it live", not "no seats".
+function homeCompareHtml(byHome, opts) {
+  if (!byHome || !byHome.length) return "";
+  const sorted = [...byHome].sort((x, y) => x.a.eff - y.a.eff);
+  const best = sorted[0].a.eff;
+  const chips = sorted
+    .map(({ h, a }) =>
+      `<span class="home-chip${a.eff === best ? " best" : ""}" title="${h}: out ${shortDate(a.out.date)} ${programInfo(a.out.program).label}, back ${shortDate(a.ret.date)} ${programInfo(a.ret.program).label}">${h} <strong>${fmtMiles(Math.round(a.eff))}</strong></span>`)
+    .join("");
+  const have = new Set(byHome.map((x) => x.h));
+  const missing = CUR_ORIGINS.filter((o) => homeAirports().includes(o) && !have.has(o));
+  return `<div class="home-compare"><span class="price-label">Best by home airport</span>${chips}${missing.length ? `<span class="hint">none cached: ${missing.join(", ")}</span>` : ""}</div>`;
+}
+
 function renderBest() {
   const opts = bestControls();
   const container = $("#best-results");
@@ -735,6 +795,7 @@ function renderBest() {
   CUR_ORIGINS = origins;
   const homes = homeAirports();
   const onlyHomes = origins.every((o) => homes.includes(o));
+  const pickedHomes = origins.filter((o) => homes.includes(o));
   const rows = DATA.config.destinations
     .map((code) => {
       const meta = destByCode(code) || { code, city: code, country: "", region: "Custom", note: "" };
@@ -763,7 +824,11 @@ function renderBest() {
       }
       const value = cash && award ? ((cash.price - award.taxes) / award.eff) * 100 : null;
       if (!cash && !award) return null;
-      return { meta, cash, award, delta, deltaOneWay, value, viaHub };
+      // With several home airports picked, compare them head to head.
+      const byHome = pickedHomes.length > 1
+        ? pickedHomes.map((h) => ({ h, a: bestAward([h], code, opts.cabin, opts) })).filter((x) => x.a)
+        : [];
+      return { meta, cash, award, delta, deltaOneWay, value, viaHub, byHome };
     })
     .filter(Boolean);
 
@@ -811,7 +876,7 @@ function renderBest() {
       return m && (opts.region === "all" || m.region === opts.region);
     });
     const regionHasData = regionDests.some((c) =>
-      (DATA.awards?.entries || []).some((e) => (e.dest === c || e.origin === c) && e.date >= WIN.start && e.date <= WIN.end)
+      (AWARD_INDEX.get(c) || []).some((e) => e.date >= WIN.start && e.date <= WIN.end)
     );
     container.innerHTML += regionHasData
       ? '<p class="results-summary">Nothing matches these filters — try relaxing nonstop/seats, or another region.</p>'
@@ -832,9 +897,9 @@ function renderBest() {
       ? `<div class="price-block">
            <div class="price-label">${cashLabel}</div>
            <div class="price-big">${currency}${Math.round(r.cash.price).toLocaleString()}</div>
-           <div class="price-sub">from ${r.cash.origin} · ${shortDate(r.cash.dep)} → ${shortDate(r.cash.ret)} (${nightsBetween(r.cash.dep, r.cash.ret)}n) · per person</div>
+           <div class="price-sub">from ${cashFrom(r.cash.origin)} · ${shortDate(r.cash.dep)} → ${shortDate(r.cash.ret)} (${nightsBetween(r.cash.dep, r.cash.ret)}n) · per person</div>
            <div class="price-sub fam-line">👨‍👩‍👧 ≈ ${currency}${Math.round(r.cash.price * fam).toLocaleString()} for ${familyLabel()}</div>
-           <a class="link-btn" target="_blank" rel="noopener" href="${gfLink(r.cash.origin, r.meta.code, { dep: r.cash.dep, ret: r.cash.ret }, { nonstop: false, cabin: { business: "business class", premium: "premium economy" }[opts.cabin] || "economy" })}">Verify on Google Flights</a>
+           <a class="link-btn" target="_blank" rel="noopener" href="${gfLink(r.cash.origin.replaceAll(",", ", "), r.meta.code, { dep: r.cash.dep, ret: r.cash.ret }, { nonstop: false, cabin: { business: "business class", premium: "premium economy" }[opts.cabin] || "economy" })}">Verify on Google Flights</a>
          </div>`
       : `<div class="price-block muted-block"><div class="price-label">${cashLabel}</div><div class="price-sub">no data for this route</div></div>`;
 
@@ -857,7 +922,7 @@ function renderBest() {
       </div>`;
     }
 
-    card.innerHTML = head + `<p class="dest-note">${r.meta.note}</p><div class="blocks">${cashHtml}${awardHtml}${deltaHtml}</div>`;
+    card.innerHTML = head + `<p class="dest-note">${r.meta.note}</p>${homeCompareHtml(r.byHome, opts)}<div class="blocks">${cashHtml}${awardHtml}${deltaHtml}</div>`;
     card.querySelector("[data-watch]").addEventListener("click", () => toggleWatch(r.meta.code, opts.cabin, r));
 
     // Date grid + flight builder render lazily on first expand — 21 cards
@@ -1026,7 +1091,7 @@ function renderWeekend() {
       `<p class="dest-note">${r.meta.note}</p>` +
       `<div class="blocks">${awardBlock("Best weekend award", r.award, opts, r.cash?.price)}` +
       (r.cash
-        ? `<div class="price-block"><div class="price-label">Cash benchmark</div><div class="price-big">$${Math.round(r.cash.price).toLocaleString()}</div><div class="price-sub">from ${r.cash.origin} · per person</div></div>`
+        ? `<div class="price-block"><div class="price-label">Cash benchmark</div><div class="price-big">$${Math.round(r.cash.price).toLocaleString()}</div><div class="price-sub">from ${cashFrom(r.cash.origin)} · per person</div></div>`
         : "") +
       `</div>`;
     container.appendChild(card);
@@ -1053,8 +1118,9 @@ async function initBest() {
   [DATA.config, DATA.cash, DATA.awards] = await Promise.all([
     loadJson("data/config.json"),
     loadJson("data/cash.json"),
-    loadJson("data/awards.json"),
+    loadJson("data/awards.json").then(decodeAwards),
   ]);
+  indexAwards();
   try {
     const res = await fetch("data/history.ndjson?t=" + Date.now());
     DATA.history = res.ok

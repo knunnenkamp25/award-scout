@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Award Scout — turn vague trip ideas into a fan-out of flight searches across cash and miles programs.">
 <title>Award Scout</title>
-<link rel="stylesheet" href="css/style.css?v=11">
+<link rel="stylesheet" href="css/style.css?v=12">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -193,6 +193,7 @@
                pattern="[A-Za-z]{3}(\s*,\s*[A-Za-z]{3})*"
                title="Comma-separated 3-letter airport codes">
         <span class="hint">Comma-separated codes</span>
+        <div class="chip-grid origin-quick" id="origin-quick"></div>
       </label>
 
       <label class="field">
@@ -335,10 +336,10 @@
 
 <!-- bump ?v= together with any change to these files: the version query is
      what defeats browser memory/HTTP caches once the HTML revalidates -->
-<script src="js/destinations.js?v=11"></script>
-<script src="js/app.js?v=11"></script>
-<script src="js/results.js?v=11"></script>
-<script src="js/feeds.js?v=11"></script>
+<script src="js/destinations.js?v=12"></script>
+<script src="js/app.js?v=12"></script>
+<script src="js/results.js?v=12"></script>
+<script src="js/feeds.js?v=12"></script>
 <script>
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 </script>

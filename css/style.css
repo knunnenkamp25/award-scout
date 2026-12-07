@@ -653,3 +653,18 @@ footer a:hover { color: var(--accent); }
 .picker-list { display: grid; grid-template-columns: 1fr 1fr; gap: .15rem .9rem; }
 .picker-item { display: flex; align-items: center; gap: .35rem; font-size: .86rem; cursor: pointer; padding: .15rem 0; }
 .picker-item span { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+
+/* ---------- best-by-home-airport strip on each card ---------- */
+.home-compare { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .45rem; margin: .1rem 0 .75rem; }
+.home-compare .price-label { margin-right: .2rem; }
+.home-chip {
+  font-size: .8rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: .12rem .55rem;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.home-chip.best { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.origin-quick { margin-top: .35rem; }
+.origin-quick .chip { font-size: .76rem; padding: .2rem .6rem; }

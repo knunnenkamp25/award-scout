@@ -10,6 +10,7 @@
 // phone push via the ntfy app); otherwise open a GitHub issue on this repo,
 // which GitHub emails to the owner. State lives in data/alert-state.json.
 import fs from "node:fs";
+import { readAwards } from "./awards_codec.mjs";
 
 const MIN_SNAPSHOTS = 10;
 
@@ -17,7 +18,7 @@ function load(path, fallback) {
   try { return JSON.parse(fs.readFileSync(path, "utf8")); } catch { return fallback; }
 }
 const cfg = load("data/config.json", null);
-const awards = load("data/awards.json", null);
+const awards = readAwards();
 const deals = load("data/deals.json", { entries: [] });
 const state = load("data/alert-state.json", { deals: [], lows: {} });
 

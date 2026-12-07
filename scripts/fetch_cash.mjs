@@ -35,11 +35,36 @@ function lowestPrice(json) {
   return all.length ? Math.min(...all) : null;
 }
 
+// SerpAPI's free plan is 100 searches/month. Only price windows whose anchor
+// trip is 3–180 days out (Google Flights fares further out are mostly
+// placeholders, and a trip already under way can't be benchmarked), and stop
+// at CALL_BUDGET. With 2 origin groups × 16 destinations that's at most
+// 3 windows per monthly run. An origin may be a comma list ("DCA,IAD,BWI"):
+// Google Flights then prices the cheapest of those airports in one search.
+const CALL_BUDGET = 96;
+const DAY = 86400000;
+const now = Date.now();
+const live = cfg.windows.filter((w) => {
+  const { dep } = anchorFor(w);
+  return dep - now >= 3 * DAY && dep - now <= 180 * DAY;
+});
+console.log(`Pricing windows: ${live.map((w) => w.id).join(", ") || "none"}`);
+
+// Keep earlier benchmarks for windows not priced this run (still useful as
+// a yardstick); replace those for windows that were.
+let prevEntries = [];
+try { prevEntries = JSON.parse(fs.readFileSync("data/cash.json", "utf8")).entries || []; } catch {}
+
+let calls = 0;
 const entries = [];
-for (const window of cfg.windows) {
+const pricedWindows = [];
+for (const window of live) {
   const { dep, ret } = anchorFor(window);
+  pricedWindows.push({ dep: iso(dep), ret: iso(ret) });
   for (const origin of cfg.cash_origins || cfg.origins) {
   for (const dest of cfg.cash_destinations || cfg.destinations) {
+    if (calls >= CALL_BUDGET) break;
+    calls++;
     const p = new URLSearchParams({
       engine: "google_flights",
       departure_id: origin,
@@ -74,6 +99,14 @@ for (const window of cfg.windows) {
   }
 }
 
+// Old benchmarks survive unless their window was re-priced or has departed.
+const today = iso(new Date());
+const keep = prevEntries.filter(
+  (e) => e.dep > today && !pricedWindows.some((w) => w.dep === e.dep && w.ret === e.ret) &&
+    (cfg.cash_origins || cfg.origins).includes(e.origin)
+);
+entries.push(...keep);
+
 fs.writeFileSync(
   "data/cash.json",
   JSON.stringify({
@@ -84,4 +117,4 @@ fs.writeFileSync(
     entries,
   })
 );
-console.log(`Wrote data/cash.json with ${entries.length} entries.`);
+console.log(`Wrote data/cash.json with ${entries.length} entries (${calls} searches this run, ${keep.length} kept from before).`);

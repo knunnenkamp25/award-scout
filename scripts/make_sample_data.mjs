@@ -2,6 +2,7 @@
 // API keys are configured. Deterministic (seeded) so reruns are stable.
 // Run: node scripts/make_sample_data.mjs
 import fs from "node:fs";
+import { writeAwards } from "./awards_codec.mjs";
 
 const cfg = JSON.parse(fs.readFileSync("data/config.json", "utf8"));
 
@@ -99,5 +100,5 @@ for (const origin of cfg.origins) {
 
 const generated = new Date().toISOString();
 fs.writeFileSync("data/cash.json", JSON.stringify({ generated, sample: true, currency: "USD", entries: cash }));
-fs.writeFileSync("data/awards.json", JSON.stringify({ generated, sample: true, entries: awards }));
+writeAwards(awards, { generated, sample: true });
 console.log(`Sample data: ${cash.length} cash entries, ${awards.length} award entries.`);
