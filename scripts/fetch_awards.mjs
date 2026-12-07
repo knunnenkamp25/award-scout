@@ -32,6 +32,11 @@ const MAX_REQUESTS = 380;
 const ORIGIN_GROUP = 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// push(...big) overflows the call stack past ~100k items; append in a loop.
+function append(target, items) {
+  for (const x of items) target.push(x);
+}
+
 let requestCount = 0;
 let rateLimited = false;
 let truncated = false; // set when a sweep stops before seats.aero runs out
@@ -134,16 +139,16 @@ for (const window of live) {
   const raw = [];
   for (const g of groups) {
     const tag = g.join("+");
-    raw.push(...(await search(g, cfg.destinations, window, `${window.id} outbound ${tag}`)));
-    raw.push(...(await search(cfg.destinations, g, window, `${window.id} inbound ${tag}`)));
+    append(raw, await search(g, cfg.destinations, window, `${window.id} outbound ${tag}`));
+    append(raw, await search(cfg.destinations, g, window, `${window.id} inbound ${tag}`));
   }
   // Domestic hops between the home airports and the gateway hubs, for the
   // positioning math when the best award departs from a gateway.
   if (homes.length && hubs.length) {
-    raw.push(...(await search(homes, hubs, window, `${window.id} positioning-out`)));
-    raw.push(...(await search(hubs, homes, window, `${window.id} positioning-back`)));
+    append(raw, await search(homes, hubs, window, `${window.id} positioning-out`));
+    append(raw, await search(hubs, homes, window, `${window.id} positioning-back`));
   }
-  fresh.push(...toEntries(raw));
+  append(fresh, toEntries(raw));
   if (!truncated) complete.push(window);
   console.log(`${window.id}: ${truncated ? "partial (merged with previous data)" : "complete"}.`);
 }
